@@ -17,3 +17,7 @@ export function getSupabaseAdmin() {
     },
   });
 }
+
+export async function createSupabaseServerClient() {
+  return getSupabaseAdmin();
+}

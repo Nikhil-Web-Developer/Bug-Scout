@@ -20,7 +20,7 @@ export default async function HistoryPage() {
     redirect("/sign-in");
   }
 
-  const supabase = createSupabaseServerClient();
+const supabase = await createSupabaseServerClient();
 
   const { data, error } = await supabase
     .from("reviews")
