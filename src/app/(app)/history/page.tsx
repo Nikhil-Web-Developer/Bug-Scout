@@ -1,6 +1,7 @@
 import { auth } from "@clerk/nextjs/server";
 import { redirect } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { DeleteReviewButton } from "./[id]/delete-review-button";
 
 export const dynamic = "force-dynamic";
 
@@ -60,11 +61,16 @@ const supabase = await createSupabaseServerClient();
               className="rounded border border-zinc-200 bg-white p-4 transition-colors hover:border-zinc-300"
             >
               <div className="flex items-center justify-between gap-4">
-                <div className="font-mono text-xs font-medium text-zinc-900">
-                  {item.file_path || item.source_type || "snippet"}
+                <div className="min-w-0">
+                  <div className="font-mono text-xs font-medium text-zinc-900">
+                    {item.file_path || item.source_type || "snippet"}
+                  </div>
+                  <div className="mt-1 font-mono text-[11px] text-zinc-500">
+                    {item.language ?? "unknown"} / {new Date(item.created_at).toLocaleString()}
+                  </div>
                 </div>
-                <div className="font-mono text-[11px] text-zinc-500">
-                  {item.language ?? "unknown"} · {new Date(item.created_at).toLocaleString()}
+                <div onClick={(event) => event.stopPropagation()}>
+                  <DeleteReviewButton id={item.id} />
                 </div>
               </div>
             </article>
