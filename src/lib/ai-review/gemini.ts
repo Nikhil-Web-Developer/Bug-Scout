@@ -1,7 +1,7 @@
 import { aiReviewSchema, geminiResponseSchema, type AIReview } from "./schema";
 import type { StaticFinding } from "@/lib/static-analysis/types";
 
-const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 const AI_TIMEOUT_MS = Number(process.env.AI_TIMEOUT_MS) || 20_000;
 const MAX_RESPONSE_BYTES = 1_500_000;
