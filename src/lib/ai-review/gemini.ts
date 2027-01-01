@@ -1,14 +1,17 @@
 import { aiReviewSchema, geminiResponseSchema, type AIReview } from "./schema";
 import type { StaticFinding } from "@/lib/static-analysis/types";
 
-const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
-const AI_TIMEOUT_MS = 25_000;
+const AI_TIMEOUT_MS = Number(process.env.AI_TIMEOUT_MS) || 20_000;
 const MAX_RESPONSE_BYTES = 1_500_000;
 const MAX_PROVIDER_ERROR_CHARS = 1200;
 
 export class AIReviewError extends Error {
-  constructor(readonly code: "not_configured" | "timeout" | "provider_error" | "invalid_output", message: string) {
+  constructor(
+    readonly code: "not_configured" | "timeout" | "provider_error" | "invalid_output",
+    message: string
+  ) {
     super(message);
     this.name = "AIReviewError";
   }
@@ -16,7 +19,18 @@ export class AIReviewError extends Error {
 
 function makePrompt(language: string, source: string, findings: StaticFinding[]) {
   const findingsContext = findings.length
-    ? JSON.stringify(findings.map(({ ruleId, category, severity, line, column, message }) => ({ ruleId, category, severity, line, column, message })))
+    ? JSON.stringify(
+        findings
+          .slice(0, 25)
+          .map(({ ruleId, category, severity, line, column, message }) => ({
+            ruleId,
+            category,
+            severity,
+            line,
+            column,
+            message,
+          }))
+      )
     : "[]";
 
   return [
@@ -39,19 +53,32 @@ function extractOutputText(payload: unknown) {
   const parts = candidate?.content?.parts;
   if (!Array.isArray(parts)) return "";
   return parts
-    .filter((part): part is { text: string } => !!part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string")
+    .filter(
+      (part): part is { text: string } =>
+        !!part &&
+        typeof part === "object" &&
+        typeof (part as { text?: unknown }).text === "string"
+    )
     .map((part) => part.text)
     .join("");
 }
 
 async function readProviderError(response: Response) {
   let raw = "";
-  try { raw = await response.text(); } catch { return `Gemini HTTP ${response.status} (error body unreadable).`; }
+  try {
+    raw = await response.text();
+  } catch {
+    return `Gemini HTTP ${response.status} (error body unreadable).`;
+  }
   let message = raw;
   try {
-    const payload = JSON.parse(raw) as { error?: { message?: unknown; status?: unknown } };
+    const payload = JSON.parse(raw) as {
+      error?: { message?: unknown; status?: unknown };
+    };
     if (typeof payload?.error?.message === "string") message = payload.error.message;
-    if (typeof payload?.error?.status === "string") message = `${payload.error.status}: ${message}`;
+    if (typeof payload?.error?.status === "string") {
+      message = `${payload.error.status}: ${message}`;
+    }
   } catch {
     // Keep a bounded, single-line response body when the provider returns non-JSON.
   }
@@ -68,8 +95,11 @@ export async function runAIReview(input: {
   stage1Findings: StaticFinding[];
 }): Promise<AIReview> {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new AIReviewError("not_configured", "GEMINI_API_KEY is not configured.");
+  if (!apiKey) {
+    throw new AIReviewError("not_configured", "GEMINI_API_KEY is not configured.");
+  }
 
+  const startedAt = Date.now();
   let response: Response;
   try {
     const endpoint = `${GEMINI_BASE_URL}/${encodeURIComponent(GEMINI_MODEL)}:generateContent`;
@@ -80,21 +110,46 @@ export async function runAIReview(input: {
         "x-goog-api-key": apiKey,
       },
       body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: makePrompt(input.language, input.code, input.stage1Findings) }] }],
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                text: makePrompt(
+                  input.language,
+                  input.code,
+                  input.stage1Findings
+                ),
+              },
+            ],
+          },
+        ],
         generationConfig: {
           responseMimeType: "application/json",
           responseJsonSchema: geminiResponseSchema,
-          maxOutputTokens: 12_000,
+          maxOutputTokens: 3_000,
           temperature: 0.2,
         },
       }),
       signal: AbortSignal.timeout(AI_TIMEOUT_MS),
     });
   } catch (error) {
-    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
-      throw new AIReviewError("timeout", `Gemini request timed out after ${AI_TIMEOUT_MS} ms: ${error.message}`);
+    const elapsedMs = Date.now() - startedAt;
+    if (
+      error instanceof Error &&
+      (error.name === "TimeoutError" || error.name === "AbortError")
+    ) {
+      throw new AIReviewError(
+        "timeout",
+        `Gemini request timed out after ${elapsedMs} ms (limit ${AI_TIMEOUT_MS} ms, model ${GEMINI_MODEL}): ${error.message}`
+      );
     }
-    throw new AIReviewError("provider_error", `Gemini request failed: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
+    throw new AIReviewError(
+      "provider_error",
+      `Gemini request failed after ${elapsedMs} ms: ${
+        error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+      }`
+    );
   }
 
   if (!response.ok) {
@@ -106,30 +161,67 @@ export async function runAIReview(input: {
   try {
     raw = await response.text();
   } catch (error) {
-    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
-      throw new AIReviewError("timeout", `Gemini response read timed out after ${AI_TIMEOUT_MS} ms: ${error.message}`);
+    const elapsedMs = Date.now() - startedAt;
+    if (
+      error instanceof Error &&
+      (error.name === "TimeoutError" || error.name === "AbortError")
+    ) {
+      throw new AIReviewError(
+        "timeout",
+        `Gemini response read timed out after ${elapsedMs} ms (limit ${AI_TIMEOUT_MS} ms): ${error.message}`
+      );
     }
-    throw new AIReviewError("provider_error", `Gemini response read failed: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`);
+    throw new AIReviewError(
+      "provider_error",
+      `Gemini response read failed: ${
+        error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+      }`
+    );
   }
+
   if (new TextEncoder().encode(raw).byteLength > MAX_RESPONSE_BYTES) {
-    throw new AIReviewError("invalid_output", "Gemini response exceeded the output size limit.");
+    throw new AIReviewError(
+      "invalid_output",
+      "Gemini response exceeded the output size limit."
+    );
   }
 
   let payload: unknown;
-  try { payload = JSON.parse(raw); }
-  catch { throw new AIReviewError("invalid_output", "Gemini returned invalid JSON."); }
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    throw new AIReviewError("invalid_output", "Gemini returned invalid JSON.");
+  }
 
   const outputText = extractOutputText(payload);
   if (!outputText) {
-    const candidate = (payload as { candidates?: Array<{ finishReason?: string }> }).candidates?.[0];
-    const finishReason = candidate?.finishReason ? ` Finish reason: ${candidate.finishReason}.` : "";
-    const blockReason = (payload as { promptFeedback?: { blockReason?: string } }).promptFeedback?.blockReason;
-    throw new AIReviewError("invalid_output", `Gemini returned no text candidate.${finishReason}${blockReason ? ` Block reason: ${blockReason}.` : ""}`);
+    const candidate = (
+      payload as { candidates?: Array<{ finishReason?: string }> }
+    ).candidates?.[0];
+    const finishReason = candidate?.finishReason
+      ? ` Finish reason: ${candidate.finishReason}.`
+      : "";
+    const blockReason = (
+      payload as { promptFeedback?: { blockReason?: string } }
+    ).promptFeedback?.blockReason;
+    throw new AIReviewError(
+      "invalid_output",
+      `Gemini returned no text candidate.${finishReason}${
+        blockReason ? ` Block reason: ${blockReason}.` : ""
+      }`
+    );
   }
+
   let output: unknown;
-  try { output = JSON.parse(outputText); }
-  catch (error) {
-    throw new AIReviewError("invalid_output", `Gemini output was not valid JSON: ${error instanceof Error ? error.message : "parse failed"}`);
+  try {
+    output = JSON.parse(outputText);
+  } catch (error) {
+    throw new AIReviewError(
+      "invalid_output",
+      `Gemini output was not valid JSON: ${
+        error instanceof Error ? error.message : "parse failed"
+      }`
+    );
   }
 
   const parsed = aiReviewSchema.safeParse(output);
@@ -138,7 +230,11 @@ export async function runAIReview(input: {
       .map((issue) => `${issue.path.join(".") || "response"}: ${issue.message}`)
       .join("; ")
       .slice(0, MAX_PROVIDER_ERROR_CHARS);
-    throw new AIReviewError("invalid_output", `Gemini output did not match the review schema: ${details}`);
+    throw new AIReviewError(
+      "invalid_output",
+      `Gemini output did not match the review schema: ${details}`
+    );
   }
+
   return parsed.data;
 }
