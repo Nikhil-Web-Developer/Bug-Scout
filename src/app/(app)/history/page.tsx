@@ -1,4 +1,5 @@
 import { auth } from "@clerk/nextjs/server";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { DeleteReviewButton } from "./[id]/delete-review-button";
@@ -21,7 +22,7 @@ export default async function HistoryPage() {
     redirect("/sign-in");
   }
 
-const supabase = await createSupabaseServerClient();
+  const supabase = await createSupabaseServerClient();
 
   const { data, error } = await supabase
     .from("reviews")
@@ -55,23 +56,21 @@ const supabase = await createSupabaseServerClient();
         </div>
       ) : (
         <div className="space-y-3">
-          {reviews.map((item) => (
+          {reviews.map((review) => (
             <article
-              key={item.id}
+              key={review.id}
               className="rounded border border-zinc-200 bg-white p-4 transition-colors hover:border-zinc-300"
             >
               <div className="flex items-center justify-between gap-4">
-                <div className="min-w-0">
+                <Link href={`/history/${review.id}`} className="min-w-0 flex-1">
                   <div className="font-mono text-xs font-medium text-zinc-900">
-                    {item.file_path || item.source_type || "snippet"}
+                    {review.file_path || review.source_type || "snippet"}
                   </div>
                   <div className="mt-1 font-mono text-[11px] text-zinc-500">
-                    {item.language ?? "unknown"} / {new Date(item.created_at).toLocaleString()}
+                    {review.language ?? "unknown"} / {new Date(review.created_at).toLocaleString()}
                   </div>
-                </div>
-                <div onClick={(event) => event.stopPropagation()}>
-                  <DeleteReviewButton id={item.id} />
-                </div>
+                </Link>
+                <DeleteReviewButton id={review.id} />
               </div>
             </article>
           ))}
